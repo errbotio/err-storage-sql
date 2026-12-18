@@ -1,45 +1,108 @@
-## SQL storage plugin for errbot
+err-storage-sql
+===============
+
+*This is a storage plugin for [Errbot](https://errbot.io/)
+allowing you to use SQL databases as persistent storage via [SQLAlchemy](https://www.sqlalchemy.org/).*
+
+It supports SQLAlchemy-compatible databases including PostgreSQL, MySQL, MariaDB, SQLite,
+Microsoft SQL Server, Oracle, Firebird, Sybase, IBM DB2, and Amazon Redshift.
 
 
-### About
-[Errbot](http://errbot.io) is a python chatbot, this storage plugin allows you to use it with SQL databases as a persistent storage.
-By using [SQLAlchemy](sqlalchemy.org), it has the support for Firebird, Microsoft SQL Server, MySQL, Oracle, PostgreSQL, SQLite, Sybase, IBM DB2, Amazon Redshift, exasol, Sybase SQL Anywhere, MonetDB.
+Installation
+------------
 
-### Installation
+### Using `pip` (entry point package)
 
-1. Install the support for the database you want to use. See [SQLalchemy doc](http://docs.sqlalchemy.org/en/latest/dialects/)
-2. Then you need to add this section to your config.py, following this example:
- ```python
- BOT_EXTRA_STORAGE_PLUGINS_DIR='/home/gbin/err-storage'
- STORAGE = 'SQL'
- STORAGE_CONFIG = {
-    'data_url': 'postgresql://scott:tiger@localhost/test',
-    }
- ```
+```bash
+pip install git+https://github.com/errbotio/err-storage-sql.git
+```
 
-3. Start your bot in text mode: `errbot -T` to give it a shot.
+Errbot will automatically discover the storage plugin via the `errbot.backend_plugins` entry point.
 
-If you want to migrate from the local storage to SQL, you should be able to backup your data (with STORAGE commented)
-then restore it back with STORAGE uncommented.
+### Using `BOT_EXTRA_STORAGE_PLUGINS_DIR`
 
-### Running Tests
+Clone this repository and install its runtime dependencies:
 
-To run the automated test suite:
+```bash
+git clone https://github.com/errbotio/err-storage-sql.git /path/to/err-storage-sql
+pip install -r /path/to/err-storage-sql/requirements.txt
+```
 
-1. Create and activate a Python virtual environment:
+Then point `BOT_EXTRA_STORAGE_PLUGINS_DIR` to the cloned repository in your `config.py`.
+
+### Database Driver
+
+Install the SQLAlchemy dialect/driver for your chosen database (for example, `psycopg` for PostgreSQL
+or `pymysql` for MySQL). SQLite works out of the box with Python's standard library.
+See the [SQLAlchemy Dialects documentation](https://docs.sqlalchemy.org/en/latest/dialects/) for details.
+
+
+Configuration & Usage
+---------------------
+
+Add the following to your Errbot `config.py`:
+
+```python
+STORAGE = "SQL"
+STORAGE_CONFIG = {
+    "data_url": "postgresql://scott:tiger@localhost/test",
+    # Optional connection pool settings for non-SQLite databases:
+    # "connection_recycle": 1800,
+    # "connection_ping": True,
+}
+
+# Only needed if installed from a local checkout instead of via pip:
+# BOT_EXTRA_STORAGE_PLUGINS_DIR = "/path/to/err-storage-sql"
+```
+
+For quick local testing with SQLite:
+
+```python
+STORAGE = "SQL"
+STORAGE_CONFIG = {
+    "data_url": "sqlite:///errbot.db",
+}
+```
+
+Start your bot in text mode to verify the configuration:
+
+```bash
+errbot -T
+```
+
+If you want to migrate from the default local Shelf storage to SQL, back up your data with `STORAGE`
+commented out and restore it after enabling `STORAGE = "SQL"`.
+
+
+Testing & Development
+---------------------
+
+Requires Python 3.12 or newer.
+
+1. Create a virtual environment and install the plugin with development dependencies:
+
    ```bash
    python3 -m venv .venv
    source .venv/bin/activate
+   pip install ".[dev]"
    ```
-2. Install the dependencies and testing requirements:
+
+2. Run the test suite:
+
    ```bash
-   pip install -r requirements.txt errbot pytest tox
+   pytest -v
    ```
-3. Run the tests using `pytest` directly:
+
+3. Run linting, import sorting, and formatting checks (or install the git pre-commit hook):
+
    ```bash
-   pytest
+   ruff check .
+   ruff format --check .
    ```
-   Or run both tests and style checks using `tox`:
+
+   To run checks automatically before every commit:
+
    ```bash
-   tox
+   pre-commit install
+   pre-commit run --all-files
    ```
