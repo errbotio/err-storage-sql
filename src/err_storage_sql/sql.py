@@ -1,24 +1,23 @@
-# vim: tabstop=8 expandtab shiftwidth=4 softtabstop=4
-
 import logging
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
 from errbot.storage.base import StorageBase, StoragePluginBase
 from jsonpickle import decode, encode
-from sqlalchemy import Column, MetaData, String, Table, Text, create_engine
-from sqlalchemy.orm import registry, sessionmaker
-from sqlalchemy.orm.exc import NoResultFound
+from sqlalchemy import Column, MetaData, String, Table, Text, create_engine, delete, func, select
+from sqlalchemy.exc import NoResultFound
+from sqlalchemy.orm import Session, registry, sessionmaker
 
 log = logging.getLogger("errbot.storage.sql")
 
 DATA_URL_ENTRY = "data_url"
 
 
-class KV(object):
-    """This is a basic key/value. Pickling in JSON."""
+class KV:
+    """Basic key/value entity serialized as JSON via jsonpickle."""
 
-    def __init__(self, key: str, value: Any):
+    def __init__(self, key: str, value: Any) -> None:
         self._key = key
         self._value = encode(value, keys=True)
 
@@ -32,89 +31,87 @@ class KV(object):
 
 
 class SQLStorage(StorageBase):
-    def __init__(self, session, clazz):
+    def __init__(self, session: Session, clazz: type[KV]) -> None:
         self.session = session
         self.clazz = clazz
 
     @contextmanager
-    def _session_op(self):
+    def _session_op(self) -> Iterator[Session]:
         try:
             yield self.session
             self.session.commit()
-        except:
+        except Exception:
             self.session.rollback()
             raise
 
     def get(self, key: str) -> Any:
         try:
             with self._session_op() as session:
-                result = (
-                    session.query(self.clazz).filter(self.clazz._key == key).one().value
-                )
+                result = session.execute(select(self.clazz).where(self.clazz._key == key)).scalar_one().value
         except NoResultFound:
-            raise KeyError("%s doesn't exists." % key)
+            raise KeyError(f"{key} doesn't exist.") from None
         return result
 
-    def remove(self, key: str):
+    def remove(self, key: str) -> None:
         with self._session_op() as session:
-            count = session.query(self.clazz).filter(self.clazz._key == key).delete()
-            if count == 0:
-                raise KeyError("%s doesn't exists." % key)
+            result = session.execute(delete(self.clazz).where(self.clazz._key == key))
+            if result.rowcount == 0:
+                raise KeyError(f"{key} doesn't exist.")
 
     def set(self, key: str, value: Any) -> None:
         with self._session_op() as session:
             session.merge(self.clazz(key, value))
 
-    def len(self):
+    def len(self) -> int:
         with self._session_op() as session:
-            length = session.query(self.clazz).count()
-        return length
+            return session.execute(select(func.count()).select_from(self.clazz)).scalar_one()
 
-    def keys(self):
-        return (kv.key for kv in self.session.query(self.clazz).all())
+    def keys(self) -> Iterable[str]:
+        with self._session_op() as session:
+            return iter(session.execute(select(self.clazz._key)).scalars().all())
 
     def close(self) -> None:
         self.session.commit()
+        self.session.close()
 
 
 class SQLPlugin(StoragePluginBase):
-    def __init__(self, bot_config):
+    def __init__(self, bot_config: Any) -> None:
         super().__init__(bot_config)
         config = self._storage_config
         if DATA_URL_ENTRY not in config:
-            raise Exception(
-                "You need to specify a connection URL for the database in your"
+            raise ValueError(
+                "You need to specify a connection URL for the database in your "
                 "config.py. For example:\n"
-                "STORAGE_CONFIG={\n"
-                '"data_url": "postgresql://'
-                'scott:tiger@localhost/mydatabase/",\n'
+                "STORAGE_CONFIG = {\n"
+                '    "data_url": "postgresql://scott:tiger@localhost/mydatabase",\n'
                 "}"
             )
 
-        # Hack around the multithreading issue in memory only sqlite.
-        # This mode is useful for testing.
-        if config[DATA_URL_ENTRY].startswith("sqlite://"):
+        echo = getattr(bot_config, "BOT_LOG_LEVEL", logging.INFO) == logging.DEBUG
+        data_url = config[DATA_URL_ENTRY]
+
+        # Hack around the multithreading issue in memory-only SQLite (useful for testing).
+        if data_url.startswith("sqlite://"):
             from sqlalchemy.pool import StaticPool
 
             self._engine = create_engine(
-                config[DATA_URL_ENTRY],
+                data_url,
                 connect_args={"check_same_thread": False},
                 poolclass=StaticPool,
-                echo=bot_config.BOT_LOG_LEVEL == logging.DEBUG,
+                echo=echo,
             )
         else:
             self._engine = create_engine(
-                config[DATA_URL_ENTRY],
+                data_url,
                 pool_recycle=config.get("connection_recycle", 1800),
                 pool_pre_ping=config.get("connection_ping", True),
-                echo=bot_config.BOT_LOG_LEVEL == logging.DEBUG,
+                echo=echo,
             )
         self._metadata = MetaData()
-        self._sessionmaker = sessionmaker()
-        self._sessionmaker.configure(bind=self._engine)
+        self._sessionmaker = sessionmaker(bind=self._engine)
 
     def open(self, namespace: str) -> StorageBase:
-
         # Create a table with the given namespace
         table = Table(
             namespace,
@@ -128,12 +125,10 @@ class SQLPlugin(StoragePluginBase):
             pass
 
         reg = registry()
-        reg.map_imperatively(
-            NewKV, table, properties={"_key": table.c.key, "_value": table.c.value}
-        )
+        reg.map_imperatively(NewKV, table, properties={"_key": table.c.key, "_value": table.c.value})
 
-        # ensure that the table for this namespace exists
+        # Ensure that the table for this namespace exists
         self._metadata.create_all(self._engine)
 
-        # create an autonomous session for it.
+        # Create an autonomous session for it
         return SQLStorage(self._sessionmaker(), NewKV)
